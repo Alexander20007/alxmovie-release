@@ -31,6 +31,16 @@ BASE_HEADERS = {
 
 CACHE_TTL = 15  # Reduzido para 15 segundos para testes
 
+# ============ MAPEAMENTO DE NOMES ============
+NOMES_SERVIDORES = {
+    "VIP Player": "ALX1",
+    "Embed Play": "ALX2",
+    "Premium": "ALX3",
+    "WatchPlay": "ALX4", 
+}
+
+NOMES_REVERSOS = {v: k for k, v in NOMES_SERVIDORES.items()}
+
 
 # ============ HELPERS ============
 
@@ -87,13 +97,7 @@ def buscar_servidores(tipo, id_, season=None, episode=None):
 
 
 def extrair_m3u8(embed_url):
-    """
-    Extrai M3U8 de multiplos servidores:
-    - WatchPlay (v1.watchplay.shop / v2.watchplay.shop)
-    - VIP Player (embedplayer2.xyz / embedplayer1.xyz)
-
-    Retorna: (m3u8_url, expires_timestamp)
-    """
+    """Extrai M3U8 de multiplos servidores."""
     playerflix = sb.get_provider_url("playerflix")
 
     # ============ VIP PLAYER ============
@@ -131,12 +135,9 @@ def extrair_m3u8(embed_url):
         return m3u8, expires_at
 
     # ============ WATCHPLAY (padrao) ============
-    
-    # Força o domínio v2 se o embed vier do v1
     if "v1.watchplay.shop" in embed_url:
         embed_url = embed_url.replace("v1.watchplay.shop", "v2.watchplay.shop")
     
-    # O Referer agora precisa ser do v2 para não ser bloqueado
     referer_watchplay = "https://v2.watchplay.shop/"
     
     r = http_get(embed_url, {
@@ -144,12 +145,10 @@ def extrair_m3u8(embed_url):
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     })
 
-    # Regex atualizada para capturar a URL com escapes (\/\/)
     match = re.search(r'url:\s*["\']([^"\']+)["\']', r.text)
     if not match:
         raise Exception("M3U8 nao encontrado no HTML do embed")
 
-    # Limpa as barras invertidas
     m3u8 = match.group(1).replace("\\/", "/")
 
     expires_match = re.search(r'expires=(\d+)', m3u8)
@@ -192,6 +191,19 @@ def _listar_servidores(tipo, id_, season=None, episode=None):
     try:
         data = buscar_servidores(tipo, id_, season, episode)
         options = data.get("options", [])
+        
+        servidores_formatados = []
+        for o in options:
+            nome_original = o.get("label")
+            novo_nome = NOMES_SERVIDORES.get(nome_original, nome_original)
+            
+            servidores_formatados.append({
+                "label": novo_nome,
+                "budget": o.get("budget"),
+                "embed": o.get("embed"),
+                "nome_original": nome_original
+            })
+            
         return jsonify({
             "status": True,
             "titulo": data.get("title"),
@@ -199,20 +211,10 @@ def _listar_servidores(tipo, id_, season=None, episode=None):
             "tipo": tipo,
             "temporada": season,
             "episodio": episode,
-            "servidores": [
-                {
-                    "label": o.get("label"),
-                    "budget": o.get("budget"),
-                    "embed": o.get("embed"),
-                }
-                for o in options
-            ],
+            "servidores": servidores_formatados,
         })
     except Exception as e:
-        return jsonify({"erro": str(e)}), 500
-
-
-@app.route("/api/stream/movie/<id_>")
+        return jsonify({"erro": str(e)}), 500@app.route("/api/stream/movie/<id_>")
 def stream_movie(id_):
     return _extrair_stream("movie", id_)
 
@@ -225,6 +227,10 @@ def stream_tv(id_, season, episode):
 def _extrair_stream(tipo, id_, season=None, episode=None):
     try:
         servidor_escolhido = request.args.get("servidor")
+
+        # CONVERSÃO REVERSA
+        if servidor_escolhido in NOMES_REVERSOS:
+            servidor_escolhido = NOMES_REVERSOS[servidor_escolhido]
 
         cache_key = f"stream:{tipo}:{id_}:{season}:{episode}:{servidor_escolhido or 'auto'}"
 
@@ -266,15 +272,15 @@ def _extrair_stream(tipo, id_, season=None, episode=None):
         tentados = []
 
         for cand in candidatos:
-            label = cand.get("label")
-            tentados.append(label)
+            label_original = cand.get("label")
+            tentados.append(NOMES_SERVIDORES.get(label_original, label_original))
             try:
                 m3u8, expires_at = extrair_m3u8(cand["embed"])
                 escolhido = cand
                 break
             except Exception as e:
                 ultimo_erro = str(e)
-                print(f"[WARN] Falha ao extrair de {label}: {e}")
+                print(f"[WARN] Falha ao extrair de {label_original}: {e}")
                 continue
 
         if not escolhido or not m3u8:
@@ -284,17 +290,19 @@ def _extrair_stream(tipo, id_, season=None, episode=None):
                 "servidores_tentados": tentados,
             }), 500
 
+        nome_escolhido = NOMES_SERVIDORES.get(escolhido.get("label"), escolhido.get("label"))
+
         resultado = {
             "status": True,
             "titulo": data.get("title"),
             "id": id_,
             "tipo": tipo,
-            "servidor": escolhido.get("label"),
+            "servidor": nome_escolhido,
             "embed": escolhido.get("embed"),
             "m3u8": m3u8,
             "expires_at": expires_at,
             "servidores_disponiveis": [
-                {"label": o.get("label"), "budget": o.get("budget")}
+                {"label": NOMES_SERVIDORES.get(o.get("label"), o.get("label")), "budget": o.get("budget")}
                 for o in options
             ],
             "servidores_tentados": tentados,
@@ -314,7 +322,7 @@ def _extrair_stream(tipo, id_, season=None, episode=None):
         ttl_final = CACHE_TTL
         if expires_at:
             segundos_restantes = expires_at - int(time.time())
-            ttl_final = max(5, min(CACHE_TTL, segundos_restantes - 60)) # min de 5s
+            ttl_final = max(5, min(CACHE_TTL, segundos_restantes - 60))
 
         try:
             sb.cache_set(cache_key, resultado, ttl_seconds=ttl_final)
@@ -335,11 +343,10 @@ def proxy():
         return "Faltando parametro ?url=", 400
 
     try:
-        # Headers específicos para o WatchPlay
         extra_headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Referer": "https://v2.watchplay.shop/",  # Forçado
-            "Origin": "https://v2.watchplay.shop",    # Forçado
+            "Referer": "https://v2.watchplay.shop/",
+            "Origin": "https://v2.watchplay.shop",
             "Accept": "*/*",
             "Accept-Language": "pt-BR,pt;q=0.9",
             "Sec-Fetch-Dest": "empty",
@@ -400,8 +407,6 @@ def proxy():
         return jsonify({"erro_proxy": str(e), "url_tentada": url}), 500
 
 
-# ============ NOVO PROXY EXCLUSIVO VIP PLAYER ============
-
 @app.route("/api/proxy/vip")
 def proxy_vip():
     url = request.args.get("url")
@@ -410,10 +415,9 @@ def proxy_vip():
         return "Faltando parametro ?url=", 400
 
     try:
-        # Headers específicos para o VIP Player
         extra_headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-            "Referer": referer, # Usa o referer que o HTML mandou
+            "Referer": referer,
             "Origin": referer.rsplit("/", 1)[0] if referer else "https://embedplayer2.xyz",
             "Accept": "*/*",
             "Accept-Language": "pt-BR,pt;q=0.9",
@@ -446,7 +450,6 @@ def proxy_vip():
             def proxify(u):
                 enc = urllib.parse.quote(u, safe='')
                 ref = urllib.parse.quote(referer, safe='')
-                # Aponta para a nova rota VIP
                 return f"{host}/api/proxy/vip?url={enc}&referer={ref}"
 
             linhas = []
@@ -475,8 +478,6 @@ def proxy_vip():
     except Exception as e:
         return jsonify({"erro_proxy_vip": str(e), "url_tentada": url}), 500
 
-
-# ============ NOVO ENDPOINT DE TESTE ============
 
 @app.route("/api/teste-bloqueio")
 def teste_bloqueio():
@@ -511,8 +512,6 @@ def teste_bloqueio():
     except Exception as e:
         return jsonify({"erro": str(e)}), 500
 
-
-# ============ DEBUG ============
 
 @app.route("/api/debug/fetch")
 def debug_fetch():
@@ -557,8 +556,6 @@ def debug_post():
     except Exception as e:
         return jsonify({"erro": str(e)}), 500
 
-
-# ============ START ============
 
 if __name__ == "__main__":
     try:
