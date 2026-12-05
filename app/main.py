@@ -215,7 +215,7 @@ def _listar_servidores(tipo, id_, season=None, episode=None):
         })
     except Exception as e:
         return jsonify({"erro": str(e)}), 500
-        @app.route("/api/stream/movie/<id_>")
+@app.route("/api/stream/movie/<id_>")
 def stream_movie(id_):
     return _extrair_stream("movie", id_)
 
